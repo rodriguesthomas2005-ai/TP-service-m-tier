@@ -100,8 +100,44 @@ public class CommandeService {
      */
     @Transactional
     public Ligne ajouterLigne(int commandeNum, int medicamentRef, @Positive int quantite) {
-        // TODO : implémenter la méthode
-        throw new UnsupportedOperationException("Not implemented yet");
+        log.info("Service : Ajout d'une ligne (commande={}, medicament={}, quantite={})", commandeNum, medicamentRef, quantite);
+        var medicament = medicamentDao.findById(medicamentRef).orElseThrow();
+        if (medicament.isIndisponible()) {
+            throw new IllegalStateException("Le médicament est indisponible");
+        }
+
+        var commande = commandeDao.findById(commandeNum).orElseThrow();
+        if (commande.getEnvoyeele() != null) {
+            throw new IllegalStateException("La commande a déjà été envoyée");
+        }
+
+        // Vérifier le stock disponible (stock >= unités déjà commandées + nouvelle quantité)
+        if (medicament.getUnitesEnStock() < medicament.getUnitesCommandees() + quantite) {
+            throw new IllegalStateException("Pas assez d'unités en stock pour satisfaire la commande");
+        }
+
+        // Si la ligne existe déjà pour cette commande et ce médicament, on additionne
+        var optLigne = ligneDao.findByCommandeAndMedicament(commande, medicament);
+        Ligne ligne;
+        if (optLigne.isPresent()) {
+            ligne = optLigne.get();
+            ligne.setQuantite(ligne.getQuantite() + quantite);
+        } else {
+            ligne = new Ligne();
+            ligne.setCommande(commande);
+            ligne.setMedicament(medicament);
+            ligne.setQuantite(quantite);
+            // Ajout à la collection pour respecter l'orphanRemoval / cascade
+            commande.getLignes().add(ligne);
+        }
+
+        // Mettre à jour les unités en commande du médicament
+        medicament.setUnitesCommandees(medicament.getUnitesCommandees() + quantite);
+
+        // Persister les changements
+        medicamentDao.save(medicament);
+        ligne = ligneDao.save(ligne);
+        return ligne;
     }
 
     /**
@@ -118,8 +154,24 @@ public class CommandeService {
      */
     @Transactional
     public void supprimerLigne(int id) {
-        // TODO : implémenter la méthode
-        throw new UnsupportedOperationException("Not implemented yet");
+        log.info("Service : Suppression de la ligne {}", id);
+        var ligne = ligneDao.findById(id).orElseThrow();
+        var commande = ligne.getCommande();
+        if (commande.getEnvoyeele() != null) {
+            throw new IllegalStateException("La commande a déjà été envoyée");
+        }
+
+        var medicament = ligne.getMedicament();
+        // Décrémenter les unités en commande
+        medicament.setUnitesCommandees(medicament.getUnitesCommandees() - ligne.getQuantite());
+        if (medicament.getUnitesCommandees() < 0) {
+            medicament.setUnitesCommandees(0);
+        }
+        medicamentDao.save(medicament);
+
+        // Supprimer la ligne
+        // On peut utiliser delete pour forcer la suppression
+        ligneDao.delete(ligne);
     }
 
     /**
@@ -139,8 +191,30 @@ public class CommandeService {
      */
     @Transactional
     public Commande enregistreExpedition(int commandeNum) {
-        // TODO : implémenter la méthode
-        throw new UnsupportedOperationException("Not implemented yet");
+        log.info("Service : Enregistrement d\'expédition pour la commande {}", commandeNum);
+        var commande = commandeDao.findById(commandeNum).orElseThrow();
+        if (commande.getEnvoyeele() != null) {
+            throw new IllegalStateException("La commande a déjà été envoyée");
+        }
+
+        // On renseigne la date d'expédition
+        commande.setEnvoyeele(LocalDate.now());
+
+        // Pour chaque ligne : décrémenter le stock et les unités en commande
+        for (Ligne l : commande.getLignes()) {
+            var med = l.getMedicament();
+            int q = l.getQuantite();
+            if (med.getUnitesEnStock() < q) {
+                throw new IllegalStateException("Stock insuffisant au moment de l'expédition pour le médicament " + med.getReference());
+            }
+            med.setUnitesEnStock(med.getUnitesEnStock() - q);
+            med.setUnitesCommandees(med.getUnitesCommandees() - q);
+            if (med.getUnitesCommandees() < 0) med.setUnitesCommandees(0);
+            medicamentDao.save(med);
+        }
+
+        commandeDao.save(commande);
+        return commande;
     }
 
     /**
